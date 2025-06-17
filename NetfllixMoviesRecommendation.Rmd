@@ -1,0 +1,188 @@
+---
+title: "Netflix Movies Recommendation"
+author: "Hrishikesh Kochale"
+date: "2025-06-17"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+install.packages(c("dplyr", "tidyr", "stringr", "readr", "text2vec", 
+                    "ggplot2", "wordcloud", "RColorBrewer", "Matrix", 
+                    "pheatmap", "jsonlite"))
+```
+```{r}
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(readr)
+library(text2vec)
+library(ggplot2)
+library(wordcloud)
+library(RColorBrewer)
+library(Matrix)
+library(pheatmap)
+library(jsonlite)
+```
+
+```{r}
+setwd("/Users/hrishikeshkochale/Desktop/Netflix Rec Data/Netflix Movies Reccomendation")
+movies <- read_csv("movies_metadata.csv", show_col_types = FALSE)
+
+movies_clean <- movies %>%
+  select(id, title, genres) %>%
+  filter(!is.na(genres)) %>%
+  mutate(id = suppressWarnings(as.integer(id))) %>%
+  filter(!is.na(id))
+
+movies_clean$genres <- str_extract_all(movies_clean$genres, "'name': '([^']+)'")
+movies_clean$genres <- sapply(movies_clean$genres, function(x) paste(unlist(str_match(x, "'name': '([^']+)'")[,2]), collapse = " "))
+```
+
+```{r}
+genre_table <- unlist(strsplit(paste(movies_clean$genres, collapse = " "), " "))
+genre_freq <- as.data.frame(table(genre_table))
+genre_freq <- genre_freq %>% arrange(desc(Freq)) %>% head(15)
+
+ggplot(genre_freq, aes(x = reorder(genre_table, Freq), y = Freq)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Top 15 Movie Genres", x = "Genre", y = "Frequency")
+
+wordcloud(words = genre_freq$genre_table, freq = genre_freq$Freq,
+          min.freq = 1, colors = brewer.pal(8, "Dark2"))
+```
+
+```{r}
+genre_it <- itoken(movies_clean$genres, progressbar = FALSE)
+genre_dtm <- create_dtm(genre_it, vectorizer = vocab_vectorizer(create_vocabulary(genre_it)))
+tfidf <- TfIdf$new()
+genre_tfidf <- fit_transform(genre_dtm, tfidf)
+
+target_movie <- "The Dark Knight"
+target_index <- which(movies_clean$title == target_movie)
+
+similarity_scores <- sim2(genre_tfidf, genre_tfidf[target_index, , drop = FALSE], method = "cosine")
+top_similar_indices <- order(similarity_scores[,1], decreasing = TRUE)[2:6]
+
+recommended_titles <- movies_clean$title[top_similar_indices]
+
+cat("Because you watched:", target_movie, "\n")
+cat("You may also enjoy:\n")
+print(recommended_titles)
+```
+
+```{r}
+all_indices <- c(target_index, top_similar_indices)
+top_matrix <- sim2(genre_tfidf[all_indices, ], method = "cosine")
+
+rownames(top_matrix) <- movies_clean$title[all_indices]
+colnames(top_matrix) <- movies_clean$title[all_indices]
+
+top_matrix <- round(top_matrix, 3)
+breaks_fixed <- unique(pretty(as.vector(top_matrix), n = 10))
+
+pheatmap(top_matrix,
+         cluster_rows = TRUE,
+         cluster_cols = TRUE,
+         display_numbers = TRUE,
+         breaks = breaks_fixed,
+         main = "Movie Similarity Heatmap (Target + Recommendations)",
+         fontsize_row = 10,
+         fontsize_col = 10)
+```
+```{r}
+top_n <- 5
+recommendation_df <- data.frame(
+  Title = movies_clean$title[top_similar_indices],
+  Genre = movies_clean$genres[top_similar_indices],
+  Similarity_Score = round(similarity_scores[top_similar_indices, 1], 3),
+  stringsAsFactors = FALSE
+)
+
+extra_info <- movies %>%
+  select(title, release_date, overview) %>%
+  filter(title %in% recommendation_df$Title) %>%
+  mutate(Year = substr(release_date, 1, 4)) %>%
+  select(-release_date)
+
+recommendation_df <- left_join(recommendation_df, extra_info, by = c("Title" = "title"))
+
+recommendation_df <- recommendation_df %>%
+  mutate(Level = case_when(
+    Similarity_Score >= 0.90 ~ "🔥 Highly Recommended",
+    Similarity_Score >= 0.80 ~ "✅ Recommended",
+    TRUE ~ "➕ Suggested"
+  ))
+
+cat("🎬 Because you watched:", target_movie, "\n\n")
+print(recommendation_df[, c("Title", "Year", "Genre", "Similarity_Score", "Level")])
+
+cat("\n📝 Movie Overviews:\n\n")
+for (i in 1:nrow(recommendation_df))
+  cat(paste0("🎥 ", recommendation_df$Title[i], " (", recommendation_df$Year[i], "):\n"))
+  cat(str_wrap(recommendation_df$overview[i], width = 80), "\n\n")
+```
+```{r}
+ggplot(recommendation_df, aes(x = reorder(Title, Similarity_Score), y = Similarity_Score, fill = Level)) +
+  geom_bar(stat = "identity") +
+  geom_text(aes(label = Level), hjust = -0.1, size = 4) +
+  coord_flip() +
+  labs(title = paste("Top", top_n, "Movie Recommendations for:", target_movie),
+       subtitle = "Based on Genre Similarity",
+       x = "Recommended Movie Title",
+       y = "Similarity Score") +
+  scale_fill_manual(values = c(
+    "🔥 Highly Recommended" = "firebrick",
+    "✅ Recommended" = "steelblue",
+    "➕ Suggested" = "gray60"
+  )) +
+  theme_minimal(base_size = 13) +
+  ylim(0, 1.05)
+```
+```{r}
+keywords_df <- read_csv("keywords.csv", show_col_types = FALSE)
+credits_df <- read_csv("credits.csv", show_col_types = FALSE)
+metadata_df <- read_csv("movies_metadata.csv", show_col_types = FALSE)
+
+metadata_df <- metadata_df %>%
+  mutate(id = suppressWarnings(as.integer(id)))
+
+recommendation_df <- recommendation_df %>%
+  left_join(metadata_df %>% select(id, title, release_date), 
+            by = c("Title" = "title")) %>%
+  mutate(id = suppressWarnings(as.integer(id)))
+
+credits_df$cast <- sapply(credits_df$cast, function(x) {
+  tryCatch({
+    cast_data <- fromJSON(x)
+    paste(head(cast_data$name, 2), collapse = " & ")
+  }, error = function(e) NA)
+})
+
+keywords_df$keywords <- sapply(keywords_df$keywords, function(x) {
+  tryCatch({
+    kw_data <- fromJSON(x)
+    paste(kw_data$name, collapse = ", ")
+  }, error = function(e) NA)
+})
+
+recommendation_df <- recommendation_df %>%
+  left_join(credits_df %>% select(id, cast), by = "id") %>%
+  rename(Top_Cast = cast) %>%
+  left_join(keywords_df %>% select(id, keywords), by = "id") %>%
+  rename(Keywords = keywords)
+
+cat("🎬 Because you watched:", target_movie, "\n\n")
+print(recommendation_df[, c("Title", "Year", "Level", "Similarity_Score", "Top_Cast", "Keywords")])
+
+write.csv(recommendation_df,
+          paste0("recommendations_with_cast_keywords_", gsub(" ", "_", target_movie), ".csv"),
+          row.names = FALSE)
+```
+
