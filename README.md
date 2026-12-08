@@ -174,3 +174,7 @@ MovieLens is provided by GroupLens Research at the University of Minnesota for
 non-commercial research and education. F. Maxwell Harper and Joseph A. Konstan. 2015.
 The MovieLens Datasets: History and Context. ACM Transactions on Interactive Intelligent
 Systems 5, 4: 19:1-19:19. https://doi.org/10.1145/2827872
+
+## License
+
+Code: MIT (see `LICENSE`). MovieLens data, including the test sample in `tests/data/`, stays under the GroupLens license above.
